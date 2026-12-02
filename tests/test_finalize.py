@@ -58,6 +58,23 @@ class PurgeTests(unittest.TestCase):
         (self.job/'source.json').write_text(json.dumps({'path':str(original),'sha256':hashlib.sha256(content).hexdigest()}))
         return original
 
+    def test_string_evidence_pdf_inside_job_blocks_deletion(self):
+        pdf = self.job/'paper.pdf'
+        pdf.write_bytes(b'%PDF-synthetic')
+        (self.job/'editorial.json').write_text(json.dumps({'source_evidence':['Magazine, pp. 1-2', 'https://doi.org/10.1/x', str(pdf)]}))
+        with self.assertRaises(ValueError):
+            purge(self.job, uploads_confirmed=True, apply=True)
+        self.assertTrue(pdf.exists())
+        (self.job/'editorial.json').write_text(json.dumps({'source_evidence':['Magazine, pp. 1-2', {'pdf': '/tmp/outside.pdf'}]}))
+        self.assertFalse(purge(self.job, uploads_confirmed=True)['apply'])
+
+    def _original(self, content=b'user-original'):
+        import hashlib
+        original = Path(self.outside.name)/'IMG_0001.MOV'
+        original.write_bytes(b'user-original')
+        (self.job/'source.json').write_text(json.dumps({'path':str(original),'sha256':hashlib.sha256(content).hexdigest()}))
+        return original
+
     def test_delete_original_requires_matching_hash(self):
         self.outside = tempfile.TemporaryDirectory(); self.addCleanup(self.outside.cleanup)
         original = self._original(content=b'different-file')

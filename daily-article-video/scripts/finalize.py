@@ -32,10 +32,11 @@ def finalize(job, apply=False, output_root=None):
     if not json.loads((job / 'editorial.json').read_text()).get('reviewed'):
         raise ValueError('Editorial review must be complete')
     xhs = status.get('xiaohongshu', {})
-    if xhs.get('status') not in {'awaiting_user_publish', 'pending_review', 'published'} or not xhs.get('uploaded'):
+    if xhs.get('status') not in {'copy_given', 'awaiting_user_publish', 'pending_review', 'published'}:
         raise ValueError('Finish and verify Xiaohongshu preparation before cleanup')
     digest = sha256_file(video)
-    if xhs.get('video_sha256') != digest:
+    # The user uploads the video since 2026-11-16; only an agent-recorded upload hash is checked.
+    if xhs.get('uploaded') and xhs.get('video_sha256') != digest:
         raise ValueError('Uploaded video hash must match final video')
     keep = {video.name, 'cover.jpg', 'cover-xiaohongshu.jpg', 'cover-wechat-channels.jpg', 'subtitles.srt',
             'editorial.json', 'source.json', 'publish.json', 'publish-status.json',
@@ -58,8 +59,6 @@ def finalize(job, apply=False, output_root=None):
     total = sum(f.stat().st_size for p in generated for f in (p.rglob('*') if p.is_dir() else [p]) if f.is_file())
     if apply:
         subprocess.run(['ffmpeg', '-v', 'error', '-i', str(video), '-f', 'null', '-'], check=True)
-        wx = manifest['platforms']['wechat_channels']
-        (job / '视频号发布文案.txt').write_text(wx['title'] + '\n\n' + wx['description'] + '\n\n' + ' '.join('#' + t.lstrip('#') for t in wx['tags']) + '\n')
         for path in generated:
             shutil.rmtree(path) if path.is_dir() else path.unlink()
         report = {'completed_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -84,7 +83,10 @@ def purge(job, uploads_confirmed=False, apply=False, delete_original=False, outp
         raise ValueError('Original video path is a symlink; delete it manually after checking')
     source = Path(recorded['path']).resolve()
     evidence = json.loads((job / 'editorial.json').read_text()).get('source_evidence', [])
-    originals = [source] + [Path(e['pdf']).resolve() for e in evidence if e.get('pdf')]
+    # Evidence entries are dicts with 'pdf' or plain strings (citations, URLs, PDF paths); protect every PDF path.
+    pdfs = [e.get('pdf') if isinstance(e, dict) else e for e in evidence]
+    originals = [source] + [Path(p).resolve() for p in pdfs
+                            if isinstance(p, str) and p.startswith('/') and p.lower().endswith('.pdf')]
     if any(p.is_relative_to(job) for p in originals):
         raise ValueError('An original video or PDF is inside this job; preserve it before purging')
     total = sum(p.stat().st_size for p in job.rglob('*') if p.is_file() and not p.is_symlink())
@@ -109,11 +111,11 @@ def purge(job, uploads_confirmed=False, apply=False, delete_original=False, outp
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('job', type=Path)
-    parser.add_argument('--output-root', type=Path, default=Path.cwd() / 'output/daily-video', help='Approved parent directory of jobs; defaults to current workspace output/daily-video')
     parser.add_argument('--apply', action='store_true', help='Delete verified generated intermediates; default is preview')
     parser.add_argument('--purge', action='store_true', help='Delete all job artifacts after user requests cleanup')
     parser.add_argument('--uploads-confirmed', action='store_true', help='Agent has received user confirmation of both successful uploads')
     parser.add_argument('--delete-original', action='store_true', help='With --purge: also delete the original video recorded in source.json after SHA-256 match')
+    parser.add_argument('--output-root', type=Path, default=Path.cwd() / 'output/daily-video', help='Approved parent directory of jobs; defaults to current workspace output/daily-video')
     args = parser.parse_args()
     if args.delete_original and not args.purge:
         parser.error('--delete-original requires --purge')
